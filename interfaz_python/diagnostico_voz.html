@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Diagnóstico de reconocimiento y voz - Brazo robótico</title>
+<style>
+body{font:16px system-ui,sans-serif;background:#08151e;color:#ecf9fc;max-width:720px;margin:25px auto;padding:20px;line-height:1.5}
+h1{font-size:25px}button{padding:12px 18px;border-radius:9px;border:0;background:#17a0c3;color:#06151d;font-weight:700;cursor:pointer;margin:3px}button:disabled{opacity:.4;cursor:auto}
+pre,#estado{white-space:pre-wrap;overflow-wrap:anywhere;background:#132b38;padding:16px;border-radius:10px}#escuchado{font-size:24px;color:#6de5c9;min-height:40px}
+a{color:#78d8f4}small{color:#afbfca}
+</style>
+</head>
+<body>
+<h1>Diagnóstico de voz</h1>
+<p>Prueba por separado si el navegador reconoce la frase «Hola, Samiultrón» y si puede reproducir una respuesta hablada. Esta página no mueve el brazo ni transmite órdenes.</p>
+<p><button id="inicio">Iniciar reconocimiento</button><button id="detener" disabled>Detener</button><button id="hablar">Probar voz del asistente</button></p>
+<p id="estado">Listo. Pulsa «Iniciar reconocimiento» y di «Hola, Samiultrón».</p>
+<h2>Palabras reconocidas</h2><div id="escuchado">—</div>
+<h2>Eventos</h2><pre id="registro">Sin eventos</pre>
+<p><small>Abre esta página desde <code>http://localhost:8000/diagnostico_voz.html</code> en Chrome o Edge. Para la prueba de la voz, comprueba también el volumen de Windows.</small></p>
+<p><a href="/#voz">Volver a la Guía por voz</a></p>
+<script>
+const $=id=>document.getElementById(id); const Rec=window.SpeechRecognition||window.webkitSpeechRecognition;
+let rec,active=false,busy=false;
+function log(s){$('registro').textContent=new Date().toLocaleTimeString()+'  '+s+'\n'+$('registro').textContent}
+function state(s){$('estado').textContent=s}
+function buttons(){ $('inicio').disabled=busy;$('detener').disabled=!busy }
+$('inicio').onclick=()=>{
+  if(!Rec){state('Este navegador no ofrece SpeechRecognition. Prueba Chrome o Edge actualizado.');return}
+  if(busy)return;
+  rec=new Rec();rec.lang='es-CO';rec.continuous=false;rec.interimResults=true;rec.maxAlternatives=1;
+  rec.onstart=()=>{active=true;state('Reconocimiento iniciado. Habla ahora.');log('onstart')};
+  rec.onspeechstart=()=>log('Voz detectada');
+  rec.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++){
+    const r=e.results[i],t=r[0].transcript.trim();$('escuchado').textContent=t+(r.isFinal?' (final)':' (parcial)');
+    if(r.isFinal){log('Reconocido: '+t);state(/\b(?:samiultr[oó]n|sami\s+ultron)\b/i.test(t.replace(/[,.;!?¿¡]/g,' '))?'¡Frase «Hola, Samiultrón» reconocida!':'Texto reconocido, pero no coincide con «Hola, Samiultrón».')}
+  }};
+  rec.onerror=e=>{log('ERROR: '+e.error);state('Error de reconocimiento: '+e.error+'. Si aparece network, revisa la conexión y el servicio de voz del navegador.')};
+  rec.onend=()=>{active=false;busy=false;buttons();log('onend: sesión terminada. Pulsa Iniciar para otra prueba.')};
+  busy=true;buttons();state('Iniciando reconocimiento…');
+  try{rec.start()}catch(e){busy=false;buttons();state('No se pudo iniciar: '+e.name+' — '+e.message)}
+};
+$('detener').onclick=()=>{if(rec&&busy){try{rec.abort()}catch(e){log(e.message)}}};
+$('hablar').onclick=()=>{
+  if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){state('Síntesis de voz no disponible.');return}
+  speechSynthesis.cancel();const u=new SpeechSynthesisUtterance('Hola, Samiultrón. Soy el asistente de voz del brazo robótico.');u.lang='es-CO';
+  const voices=speechSynthesis.getVoices();u.voice=voices.find(v=>v.lang.toLowerCase().startsWith('es'))||null;
+  u.onstart=()=>{log('La reproducción de voz comenzó');state('El asistente está hablando.')};
+  u.onend=()=>{log('La reproducción terminó');state('Prueba de voz terminada.')};
+  u.onerror=e=>{log('Error de síntesis: '+e.error);state('Error de reproducción: '+e.error)};
+  speechSynthesis.speak(u);speechSynthesis.resume();
+};
+</script>
+</body></html>

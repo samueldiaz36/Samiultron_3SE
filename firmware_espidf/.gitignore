@@ -1,0 +1,15 @@
+build/
+managed_components/
+dependencies.lock
+sdkconfig
+sdkconfig.old
+.vscode/
+main/lab_credentials.h
+main/lab_certificates.h
+broker_setup/certs/
+*.pem
+*.key
+*.crt
+
+# Autenticacion broker MQTT: no versionar contrasenas
+broker_setup/passwords.txt

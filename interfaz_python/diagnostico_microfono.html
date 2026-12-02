@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Diagnóstico de micrófono - Brazo robótico</title><style>
+body{font:16px system-ui;background:#0b1622;color:#e7f3f8;margin:auto;max-width:680px;padding:35px 20px}
+button{cursor:pointer;background:#1b94bc;border:0;color:white;padding:14px 20px;border-radius:9px;font-size:16px}
+button:disabled{opacity:.5} .line{padding:14px 0} .bar{height:18px;border-radius:10px;background:#243b4b;overflow:hidden}
+#level{height:100%;width:0;background:#57deb8;transition:width .1s} #status{padding:14px;background:#192c38;border-radius:9px;white-space:pre-wrap}
+small{color:#afc6d1} a{color:#7dd8ff}
+</style></head><body>
+<h1>Prueba independiente de micrófono</h1>
+<p>Esta página solo comprueba que Chrome o Edge pueden solicitar el micrófono y recibir sonido. No envía audio a ningún servidor ni reconoce palabras.</p>
+<p><button id="b">Solicitar acceso y probar micrófono</button> <button id="stop" disabled>Detener</button></p>
+<div id="status">Listo. Pulsa el primer botón.</div>
+<div class="line"><strong>Nivel de audio</strong><div class="bar"><div id="level"></div></div></div>
+<small>Abre desde http://localhost:8000/diagnostico_microfono.html, no mediante file://</small>
+<script>
+const b=document.getElementById('b'), stop=document.getElementById('stop'), status=document.getElementById('status'), level=document.getElementById('level');
+let stream,ctx,analyser,source,raf;
+function end(){cancelAnimationFrame(raf);if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}if(ctx){ctx.close();ctx=null;}level.style.width='0';stop.disabled=true;b.disabled=false;}
+b.onclick=async()=>{
+ if(!navigator.mediaDevices?.getUserMedia){status.textContent='getUserMedia no disponible. Usa localhost o HTTPS y Chrome/Edge actualizado.';return;}
+ b.disabled=true;status.textContent='Solicitando permiso. Revisa el aviso en la barra de direcciones.';
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({audio:true});
+  ctx=new AudioContext();analyser=ctx.createAnalyser();source=ctx.createMediaStreamSource(stream);source.connect(analyser);
+  const values=new Uint8Array(analyser.fftSize);
+  status.textContent='Micrófono autorizado: '+stream.getAudioTracks()[0].label+'. Habla y comprueba si sube la barra.';
+  stop.disabled=false;
+  const tick=()=>{analyser.getByteTimeDomainData(values);let v=0;for(const x of values){const d=(x-128)/128;v+=d*d;} const rms=Math.sqrt(v/values.length);level.style.width=Math.min(100,Math.round(rms*550))+'%';raf=requestAnimationFrame(tick)};tick();
+ }catch(e){end();status.textContent='No se pudo acceder al micrófono: '+e.name+' — '+e.message+'\nRevisa los permisos de Chrome y Windows.';}
+};
+stop.onclick=()=>{end();status.textContent='Prueba detenida.'};
+</script></body></html>

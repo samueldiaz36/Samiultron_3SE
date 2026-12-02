@@ -1,0 +1,30 @@
+# ESP-IDF
+**/build/
+**/managed_components/
+**/sdkconfig.old
+**/sdkconfig
+
+# Credenciales de la ESP32
+**/lab_credentials.h
+**/lab_certificates.h
+**/broker_setup/passwords.txt
+
+# Claves de Python y servicios externos
+**/.env
+**/.env.*
+!**/.env.example
+
+# Entornos y archivos temporales Python
+**/.venv/
+**/venv/
+**/__pycache__/
+**/*.pyc
+
+# Documentos que no se deben subir a GitHub
+/GUIA_EJECUCION_WINDOWS.md
+/INICIO_ESP_IDF_WINDOWS.md
+/INICIO_MQTT_WINDOWS.md
+/PROTOCOLO_MQTT_3SE.md
+
+# Archivos del editor
+.vscode/

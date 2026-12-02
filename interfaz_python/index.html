@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Samiultrón 3SE · Brazo humanoide</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+<header id="top">
+  <div class="brand"><div class="logo" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 20V9l7-5 7 5v11"/><path d="M9 20v-6h6v6"/></svg></div><div><b>BRAZO HUMANOIDE</b><small>Interfaz de control · Diseño Biomédico II</small></div></div>
+  <nav id="nav" aria-label="Pantallas"></nav>
+  <button class="paro" id="paro" aria-label="Paro de emergencia por software">PARO</button>
+</header>
+<div id="status"><div class="chips" id="chips" aria-label="Estado del sistema"></div><div class="seg" id="modes" role="group" aria-label="Modo de control"></div></div>
+<div id="alerta" hidden><span>PARO ACTIVO: motores y servos detenidos.</span><button class="btn sm" id="reanudar">Reanudar…</button></div>
+<div id="shell">
+<main>
+
+<!-- ========== PANEL EN VIVO ========== -->
+<section id="s-panel" class="screen" aria-label="Panel en vivo">
+ <div class="stage">
+  <div class="card emg-card">
+    <h2>Señal EMG <span class="tag">1 canal · envolvente</span></h2>
+    <canvas id="cvRing" aria-label="Nivel de contracción"></canvas>
+    <div class="toolbar">
+      <div class="seg sm" id="emgWin" role="group" aria-label="Ventana de tiempo"><button data-w="5">5 s</button><button data-w="10" class="on">10 s</button><button data-w="30">30 s</button></div>
+      <button class="btn sm" id="emgPause">Pausar</button>
+      <label class="chk"><input type="checkbox" id="emgAuto"> Auto</label>
+      <span class="state" id="emgState">REPOSO</span>
+    </div>
+    <canvas id="cvEmg" aria-label="Gráfica de la envolvente EMG"></canvas>
+    <div class="nums">
+      <div class="num"><small>Actual</small><b id="nEmg">0.0%</b></div>
+      <div class="num"><small>Voltaje</small><b id="nMv">0 mV</b></div>
+      <div class="num"><small>Reposo</small><b id="nBase">0 mV</b></div>
+      <div class="num"><small>Máximo</small><b id="nMax">0 mV</b></div>
+    </div>
+    <div class="thr">
+      <div><label for="thrOn">Umbral de cierre (ON): <b id="thrOnV" class="mono"></b></label><input type="range" id="thrOn" min="5" max="60" step="1"></div>
+      <div><label for="thrOff">Umbral de apertura (OFF): <b id="thrOffV" class="mono"></b></label><input type="range" id="thrOff" min="3" max="50" step="1"></div>
+    </div>
+    <p class="hint" id="emgAlert" style="margin:8px 0 0">Calidad de señal: —</p>
+  </div>
+
+  <div class="card twin-card">
+    <h2>Gemelo digital <span class="tag">sujeto (blanco) · brazo robótico (cian)</span></h2>
+    <div class="toolbar">
+      <div class="seg sm" id="views" role="group" aria-label="Vista de cámara"><button data-v="front">Frontal</button><button data-v="tres" class="on">3/4</button><button data-v="lat">Lateral</button></div>
+      <label class="chk"><input type="checkbox" id="showSubj" checked> Mostrar sujeto</label>
+      <label class="chk"><input type="checkbox" id="showAxes" checked> Ejes de los sensores</label>
+    </div>
+    <canvas id="cvTwin" aria-label="Gemelo digital 3D"></canvas>
+    <p class="hint" style="margin:6px 0 0">Aproximación basada en roll y pitch (sin yaw). Arrastra para orbitar y usa la rueda para acercar.</p>
+    <div class="angs">
+      <div class="ang s"><small>Brazo del sujeto</small><b id="aPitch">0°</b><span id="aRoll">roll 0°</span></div>
+      <div class="ang r"><small>Codo del robot</small><b id="aCodo">0°</b><span id="aCodoS">rango 0–180°</span></div>
+      <div class="ang r"><small>Muñeca del robot</small><b id="aMun">0°</b><span id="aPasos">pasos 0 / 0</span></div>
+    </div>
+  </div>
+
+  <div class="card act-card">
+    <h2>Actuadores <span class="tag">ángulo y rango</span></h2>
+    <div class="dials"><canvas id="cvDialCodo" aria-label="Codo"></canvas><canvas id="cvDialMun" aria-label="Muñeca"></canvas></div>
+    <div id="bars"></div>
+  </div>
+
+  <div class="card ctl-card">
+    <h2>Control rápido</h2>
+    <div class="hint" style="margin-bottom:6px">Patrón de agarre (qué servos cierran con el EMG)</div>
+    <div class="pat" id="patrones"></div>
+    <div class="cta">
+      <button class="btn pri" data-go="calibrar">Calibrar…</button>
+      <button class="btn" id="neutra">Pose neutra rápida</button>
+      <button class="btn" data-go="voz">Guía por voz</button>
+      <button class="btn" data-go="sesiones"><span id="recDot"></span>Grabar sesión…</button>
+    </div>
+    <div id="manual" style="margin-top:12px" hidden>
+      <div class="hint">Modo manual: deslizadores limitados al rango calibrado</div>
+      <div id="manualSliders"></div>
+    </div>
+  </div>
+
+  <div class="card log-card">
+    <h2>Estado del sistema y eventos</h2>
+    <div class="readouts"><div class="ro" id="roSens"></div><div class="ro" id="roLink"></div><div class="ro" id="roSes"></div></div>
+    <div class="log" id="log" role="log" aria-live="polite"></div>
+  </div>
+ </div>
+ <p class="foot">Prototipo académico de investigación. El PARO de software no sustituye al paro físico.</p>
+</section>
+
+<!-- ========== CALIBRAR ========== -->
+<section id="s-calibrar" class="screen" aria-label="Calibrar">
+  <div class="tabs" id="calTabs" role="tablist"></div>
+
+  <div id="c-sensores" class="calp">
+   <div class="two">
+    <div class="card"><h2>Dónde van los sensores <span class="tag">verificación en vivo</span></h2>
+      <svg id="bodyFig" viewBox="0 0 260 330" style="width:100%;max-height:360px" role="img" aria-label="Figura del cuerpo con la posición de los sensores">
+        <g stroke="#52d6ec" stroke-width="1.6" fill="rgba(82,214,236,.06)">
+          <circle cx="130" cy="38" r="22"/><path d="M92 74h76l14 22v120h-104V96z"/>
+          <path d="M92 80 74 100 66 182l22 4 12-70"/>
+          <path d="M168 80 186 100 194 182l-22 4-12-70" stroke-dasharray="5 4"/>
+        </g>
+        <g id="bdy-lines" stroke-width="1.4"></g>
+        <g font-size="11.5" fill="#e8f4f8" font-family="Segoe UI,Arial">
+          <circle cx="170" cy="84" r="8" fill="#f39a2b"/><text x="182" y="62">① IMU hombro</text>
+          <rect x="176" y="126" width="16" height="14" fill="#f39a2b" transform="rotate(14 184 133)"/><text x="196" y="124">② IMU brazo</text>
+          <circle cx="188" cy="152" r="6" fill="#43e0a0"/><text x="196" y="168">③ Electrodo EMG</text>
+          <text x="196" y="184" fill="#92b2bf" font-size="10.5">(vientre del músculo)</text>
+          <text x="22" y="150" fill="#92b2bf" font-size="11">brazo sano</text>
+        </g>
+        <text x="130" y="318" text-anchor="middle" fill="#92b2bf" font-size="11">Línea punteada: donde faltaría el antebrazo</text>
+      </svg>
+    </div>
+    <div class="card"><h2>Verificación <span class="tag">cada sensor debe responder</span></h2>
+      <ul class="checklist" id="chkList"></ul>
+      <p class="hint">Eje X del chip hacia los dedos, eje Z hacia arriba con la palma hacia abajo. Si pones las bandas distinto, cámbialo en Ajustes → Montaje.</p>
+      <div class="cta"><button class="btn pri" id="sensOk">Los sensores están bien colocados</button></div>
+    </div>
+   </div>
+  </div>
+
+  <div id="c-gyro" class="calp" hidden>
+   <div class="two">
+    <div class="card"><h2>Giroscopios <span class="tag">pose neutra = 0°</span></h2>
+      <div class="big-instr" id="gyInstr">Deja el brazo quieto en la pose neutra, con el codo extendido.</div>
+      <div class="prog"><div id="gyProg"></div></div>
+      <div class="cta"><button class="btn pri big" id="gyGo">Iniciar (4 s)</button><button class="btn" id="gyRep" hidden>Repetir</button></div>
+      <p class="hint">Esta pose será el 0° de la muñeca y el codo extendido. Se calibra después del EMG para que sea la pose real con la que empiezas a mover el brazo.</p>
+    </div>
+    <div class="card"><h2>Resultado</h2><div class="res" id="gyRes"><p class="hint">Aún sin calibrar.</p></div></div>
+   </div>
+  </div>
+
+  <div id="c-codo" class="calp" hidden>
+   <div class="two">
+    <div class="card"><h2>Rango del codo <span class="tag">cuánto sube el brazo ↔ cuánto se flexiona</span></h2>
+      <div class="big-instr" id="coInstr">1) Brazo abajo y relajado → Capturar.<br>2) Sube el brazo hasta donde quieras flexión máxima → Capturar.</div>
+      <div class="cta"><button class="btn pri" id="coA">Capturar brazo abajo</button><button class="btn pri" id="coB">Capturar brazo arriba</button><button class="btn" id="coSave">Guardar rango</button></div>
+      <div class="res"><div class="num"><small>Brazo abajo</small><b id="coAv">—</b></div><div class="num"><small>Brazo arriba</small><b id="coBv">—</b></div><div class="num"><small>Servo máx.</small><b id="coMax">180°</b></div></div>
+    </div>
+    <div class="card"><h2>Cómo se mapea</h2>
+      <p>El codo del robot sigue <b>cuánto sube el brazo</b> respecto al hombro: empieza a flexionar pasado el ángulo de inicio y llega a su flexión máxima en el ángulo de entrada máximo, con zona muerta y límite de velocidad.</p>
+      <div class="legend"><span>Inicio: <b class="mono" id="coIni"></b></span><span>Entrada máx.: <b class="mono" id="coEnt"></b></span><span>Salida: <b class="mono">0°–180°</b></span></div>
+      <canvas id="cvMap" style="height:170px;margin-top:10px;background:#080a0f;border:1px solid var(--line)"></canvas>
+    </div>
+   </div>
+  </div>
+
+  <div id="c-emg" class="calp" hidden>
+   <div class="two">
+    <div class="card"><h2>Contracción (EMG) <span class="tag">relajar → fuerza máxima</span></h2>
+      <div class="big-instr" id="emInstr">Se mide el reposo (2 s) y la fuerza máxima (5 s).</div>
+      <div class="prog"><div id="emProg"></div></div>
+      <canvas id="cvCalEmg" style="height:190px;margin-top:10px;background:#080a0f;border:1px solid var(--line)"></canvas>
+      <div class="cta"><button class="btn pri big" id="emGo">Iniciar calibración</button></div>
+    </div>
+    <div class="card"><h2>Resultado</h2><div class="res" id="emRes"><p class="hint">Aún sin calibrar.</p></div>
+     <p class="hint" style="margin-top:12px">Si el rango es muy pequeño (menos de 80 mV) la calibración se rechaza y se repite. Después de calibrar hay que relajar el músculo para armar la mano.</p></div>
+   </div>
+  </div>
+
+  <div id="c-servos" class="calp" hidden>
+   <div class="cards3" id="servoCards"></div>
+   <p class="hint" style="margin-top:10px">Los límites se aplican en el firmware; aquí solo se configuran y se prueban con un barrido corto.</p>
+  </div>
+</section>
+
+<!-- ========== ENTRENAMIENTO ========== -->
+<section id="s-entrenamiento" class="screen" aria-label="Entrenamiento">
+ <div class="train">
+  <div class="card">
+    <h2>Entrenamiento <span class="tag" id="trFase">Fase 2 · control aislado</span></h2>
+    <div class="instr" id="trInstr">Contrae hasta la <em>zona verde</em> y sostén 1,5 s.</div>
+    <div class="meter" aria-label="Fuerza actual"><div class="zone" id="trZone"></div><div class="now" id="trNow"></div><span class="lbl" id="trLbl">0%</span></div>
+    <canvas id="cvTrain" aria-label="Curva de fuerza"></canvas>
+    <div class="row" style="margin-top:12px"><button class="btn big" id="trPause">Pausar</button><button class="btn big" id="trEnd">Terminar</button><span class="sp"></span><span class="hint">Participación siempre voluntaria: puedes parar cuando quieras.</span></div>
+  </div>
+  <div class="card">
+    <h2>Progreso</h2>
+    <div class="bigstat"><div><small>Intentos</small><b id="trInt">0/10</b></div><div><small>Aciertos</small><b id="trPct">0%</b></div><div><small>Sesión</small><b id="trSes">3/8</b></div><div><small>Racha diaria</small><b id="trRacha">4 días</b></div></div>
+    <div class="sema" aria-label="Semáforo de aciertos"><i class="r" id="sR"></i><i class="y" id="sY"></i><i class="g" id="sG"></i><span class="hint" id="sTxt">Meta: ≥ 90 % de aciertos</span></div>
+    <h2 style="margin-top:18px">Molestia o dolor <span class="tag">0 = nada, 10 = máximo</span></h2>
+    <div class="abar" style="grid-template-columns:70px 1fr 40px"><span class="n">Antes</span><input type="range" min="0" max="10" value="0" id="dolA"><b id="dolAv">0</b></div>
+    <div class="abar" style="grid-template-columns:70px 1fr 40px"><span class="n">Después</span><input type="range" min="0" max="10" value="0" id="dolB"><b id="dolBv">0</b></div>
+    <h2 style="margin-top:14px">Fases</h2>
+    <div class="pat" id="trFases"></div>
+  </div>
+ </div>
+</section>
+
+<!-- ========== SESIONES ========== -->
+<section id="s-sesiones" class="screen" aria-label="Sesiones">
+ <div class="sess">
+  <div class="card">
+    <h2>Reproducción 3D <span class="tag" id="plTag">Elige una sesión</span></h2>
+    <canvas id="cvSess" aria-label="Reproducción 3D"></canvas>
+    <canvas id="cvSessEmg" aria-label="Envolvente de la sesión"></canvas>
+    <div class="row" style="margin-top:10px">
+      <button class="btn pri" id="plPlay">▶ Reproducir</button>
+      <div class="seg sm" id="plSpeed"><button data-s="0.5">0,5×</button><button data-s="1" class="on">1×</button><button data-s="2">2×</button></div>
+      <input type="range" id="plPos" min="0" max="1000" value="0" style="flex:1;min-width:140px" aria-label="Línea de tiempo">
+      <span class="mono" id="plTime">0.0 / 0.0 s</span>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Grabar sesión</h2>
+    <div class="row"><div style="flex:1;min-width:140px"><label class="hint" for="subjId">ID del sujeto (anónimo)</label><input type="text" id="subjId" value="S-001" maxlength="12"></div>
+      <button class="btn pri big" id="recBtn">● Grabar</button></div>
+    <p class="hint" id="recInfo">Los datos se guardan solo en este navegador. Datos de salud: usa IDs anónimos.</p>
+    <h2 style="margin-top:16px">Sesiones guardadas</h2>
+    <table><thead><tr><th>ID</th><th>Hora</th><th>Duración</th><th></th></tr></thead><tbody id="sessTb"><tr><td colspan="4" class="hint">Aún no hay sesiones. Graba una o carga la de ejemplo.</td></tr></tbody></table>
+    <div class="cta"><button class="btn" id="sessDemo">Cargar sesión de ejemplo</button></div>
+    <h2 style="margin-top:16px">Exportar</h2>
+    <div class="cta"><button class="btn" id="expCsv">Descargar CSV</button><button class="btn" id="cpCsv">Copiar CSV</button><button class="btn" id="expVid">● Grabar video 3D</button></div>
+    <p class="hint" id="expInfo"></p>
+  </div>
+ </div>
+</section>
+
+<!-- ========== CHAT DE VOZ ========== -->
+<section id="s-voz" class="screen" aria-label="Chat de voz">
+ <div class="voz">
+  <div class="card">
+    <h2>EL SAMIULTRÓN <span class="tag" id="vTag">versión 3SE · IA Gemini</span></h2>
+    <canvas id="cvOrb" aria-label="Visualización de voz"></canvas>
+    <div class="orbstate"><span class="dot" id="vDot"></span><b id="vState">En espera</b><span class="hint" id="vHint">Pulsa el micrófono y di «Hola, Samiultrón».</span></div>
+    <div class="chat" id="chat" role="log" aria-live="polite"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="micbtn" id="mic" aria-label="Hablar" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+      <input type="text" id="vText" placeholder="O escribe aquí una orden o pregunta para Samiultrón…" style="flex:1;min-width:180px" aria-label="Mensaje de texto">
+      <button class="btn pri" id="vSend">Enviar</button>
+    </div>
+    <div class="pat" id="vChips" style="margin-top:10px"></div>
+    <div class="vsettings" aria-label="Personalización de la voz de Samiultrón">
+      <div class="vsettings-head">VOZ DE SAMIULTRÓN <span class="tag">grave y pausada</span></div>
+      <div class="vsettings-grid">
+        <label class="vsetting-full" for="vEngine">Motor de voz
+          <select id="vEngine" aria-label="Elegir motor de voz"><option value="eleven">ElevenLabs (voz personalizada)</option><option value="edge" selected>Voz de Edge (gratuita)</option></select>
+        </label>
+        <label class="vsetting-full" for="vElevenVoice">Voz de ElevenLabs
+          <select id="vElevenVoice" aria-label="Elegir voz de ElevenLabs"><option value="">Voz predeterminada de .env</option></select>
+        </label>
+        <label for="vElevenSpeed">Velocidad ElevenLabs <output id="vElevenSpeedV">0.90</output>
+          <input id="vElevenSpeed" type="range" min="0.70" max="1.20" step="0.05" value="0.90">
+        </label>
+        <label for="vElevenStability">Estabilidad ElevenLabs <output id="vElevenStabilityV">0.55</output>
+          <input id="vElevenStability" type="range" min="0" max="1" step="0.05" value="0.55">
+        </label>
+        <label for="vElevenStyle">Expresividad ElevenLabs <output id="vElevenStyleV">0.10</output>
+          <input id="vElevenStyle" type="range" min="0" max="1" step="0.05" value="0.10">
+        </label>
+        <div class="vsetting-full"><button class="btn sm" id="vElevenRefresh" type="button">Actualizar voces de ElevenLabs</button>
+          <p class="hint" id="vElevenInfo">Las voces aparecerán al conectar la API.</p></div>
+        <label class="vsetting-full" for="vVoice">Voz disponible en Edge (respaldo)
+          <select id="vVoice" aria-label="Elegir voz en español"><option>Buscando voces…</option></select>
+        </label>
+        <label for="vPitch">Tono (gravedad) <output id="vPitchV">0.65</output>
+          <input id="vPitch" type="range" min="0.40" max="1.25" step="0.05" value="0.65">
+        </label>
+        <label for="vRate">Velocidad <output id="vRateV">0.86</output>
+          <input id="vRate" type="range" min="0.65" max="1.20" step="0.01" value="0.86">
+        </label>
+      </div>
+      <button class="btn sm" id="vVoiceTest" type="button">▶ Probar voz de Samiultrón</button>
+      <p class="hint">Puedes seleccionar una voz accesible en ElevenLabs y probarla. Las opciones de tono y velocidad de Edge solo afectan a Edge; ElevenLabs usa sus controles propios y puede consumir créditos al probar. No todas las voces o efectos están disponibles en todos los planes.</p>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Respuesta del brazo <span class="tag">vista previa</span></h2>
+    <canvas id="cvVoz" aria-label="Brazo robótico"></canvas>
+    <p class="hint" style="margin-top:8px">Activa la escucha con el botón del micrófono. Di «Hola, Samiultrón», «Buenos días, Samiultrón», «Oye, Samiultrón» o simplemente «Samiultrón» para iniciar una conversación. Además de las órdenes, puedes preguntarle libremente sobre sí mismo («¿cómo funcionas?», «¿qué sensores tienes?», «¿cómo está tu codo ahora?»): responde el modelo de lenguaje Gemini, que no puede mover el brazo. Puedes decir «Samiultrón, mueve la mano 30 grados», «levanta el codo 20 grados», «gira la muñeca» o «mueve los dedos». La mano en grados se interpreta como giro de muñeca. El enlace al brazo utiliza MQTT a través de server.py; activa el control real solo cuando la ESP32 publique telemetría. En simulación, los movimientos solo afectan al gemelo digital.</p>
+    <div class="legend"><span>Enlace de voz: <b id="vLink">sin conectar</b></span><span>Modelo de lenguaje: <b id="vLlm">comprobando…</b></span><span>Voz: <b id="vTts">—</b></span></div>
+  </div>
+ </div>
+</section>
+
+<!-- ========== AJUSTES ========== -->
+<section id="s-ajustes" class="screen" aria-label="Ajustes">
+ <div class="two">
+  <div class="card"><h2>Conexión MQTT</h2>
+    <label class="sw"><input type="checkbox" id="simOn" checked> Modo simulación (datos sintéticos)</label>
+    <label class="hint">Conexión MQTT a la ESP32 (configurada en .env)</label>
+    <div class="row"><button class="btn" id="mqttPing">Probar enlace MQTT</button><button class="btn pri" id="wsGo">Activar control real MQTT</button></div>
+    <p class="hint" id="mqttStatus">Comprobando broker y ESP32…</p>
+    <p class="hint" id="wsInfo">Para controlar motores, server.py y ESP32 deben conectarse al mismo broker MQTT. Primero prueba en simulación.</p>
+    <p class="hint">Las órdenes se publican con límites y paro lógico. No sustituyen el paro físico ni confirman movimiento hasta recibir telemetría del firmware.</p>
+    <h2 style="margin-top:16px">Simulación de fallos</h2>
+    <label class="sw"><input type="checkbox" id="failBrazo"> IMU del brazo sin señal</label>
+    <label class="sw"><input type="checkbox" id="failEmg"> Electrodo EMG desconectado</label>
+  </div>
+  <div class="card"><h2>Montaje</h2>
+    <div class="row"><div style="flex:1;min-width:150px"><label class="hint" for="ejeLargo">Eje del chip a lo largo del brazo</label><select id="ejeLargo"><option>X</option><option>Y</option><option>Z</option></select></div></div>
+    <label class="sw"><input type="checkbox" id="invCodo"> Invertir codo</label>
+    <label class="sw"><input type="checkbox" id="invMun"> Invertir muñeca</label>
+    <div class="cta"><button class="btn pri" id="montaje">Aplicar montaje</button></div>
+    <h2 style="margin-top:16px">Valores de fábrica</h2>
+    <button class="btn" id="factory">Restablecer valores de fábrica…</button>
+  </div>
+ </div>
+ <div class="card" style="margin-top:14px"><h2>Parámetros <span class="tag">se guardan en la memoria de la ESP32 (NVS)</span></h2><div class="params" id="params"></div></div>
+</section>
+
+</main>
+</div>
+</div>
+<div id="modal" role="dialog" aria-modal="true"><div class="box"><h3 id="mTitle"></h3><p id="mBody"></p><div class="row" style="justify-content:flex-end" id="mBtns"></div></div></div>
+<script src="app.js?v=samiultron_mqtt_voice2"></script>
+</body></html>
