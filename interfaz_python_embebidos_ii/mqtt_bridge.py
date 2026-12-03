@@ -4,6 +4,7 @@ No controla actuadores por sí mismo. La ESP32 debe implementar las órdenes,
 confirmaciones, límites y el PARO en el firmware real.
 """
 import json
+import os
 import threading
 import time
 import uuid
@@ -79,8 +80,9 @@ class MQTTBridge:
         self.port = int(env.get("MQTT_PORT", "1883"))
         self.user = env.get("MQTT_USER", "")
         self.password = env.get("MQTT_PASSWORD", "")
-        # Esta edicion usa MQTT TCP sin TLS; no se requieren certificados.
-        self.tls_enabled = False
+        # TLS opcional: MQTT_TLS_ENABLED=1 (puerto 8883 normalmente).
+        self.tls_enabled = env.get("MQTT_TLS_ENABLED", "0") == "1"
+        self.ca_cert = env.get("MQTT_CA_CERT", "")
         self.base = env.get("MQTT_TOPIC_BASE", "samiultron/3se").strip("/")
         self.base = self.base if self.base and all(c.isalnum() or c in '/_-' for c in self.base) else "samiultron/3se"
         self.lock = threading.Lock()
@@ -105,7 +107,12 @@ class MQTTBridge:
             client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='samiultron-pc-' + uuid.uuid4().hex[:8])
             if self.user:
                 client.username_pw_set(self.user, self.password)
-            # Solo MQTT con usuario y contrasena en esta version.
+            if self.tls_enabled:
+                # Verifica cadena y nombre. Sin MQTT_CA_CERT usa las CA del sistema.
+                ca = self.ca_cert
+                if ca and not os.path.isabs(ca):
+                    ca = os.path.join(os.path.dirname(os.path.abspath(__file__)), ca)
+                client.tls_set(ca_certs=ca or None)
             if not self.user or not self.password:
                 raise RuntimeError('Configura MQTT_USER y MQTT_PASSWORD en .env')
             client.on_connect = self._on_connect

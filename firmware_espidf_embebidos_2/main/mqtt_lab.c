@@ -8,6 +8,7 @@
 #include "lab_credentials.h"
 #include "wifi_sta.h"
 #include "actuadores.h"
+#include "registro.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -16,6 +17,18 @@
 #include "esp_timer.h"
 #include "mqtt_client.h"
 #include "cJSON.h"
+#include "esp_crt_bundle.h"
+
+/* TLS opcional: se activa definiendo LAB_MQTT_BROKER_TLS_URI en lab_credentials.h */
+#ifndef LAB_MQTT_BROKER_TLS_URI
+#define LAB_MQTT_BROKER_TLS_URI ""
+#endif
+#ifndef LAB_MQTT_TLS_COMMON_NAME
+#define LAB_MQTT_TLS_COMMON_NAME "samiultron-broker"
+#endif
+#ifdef SAMI_TIENE_CA
+extern const char ca_crt_inicio[] asm("_binary_ca_crt_start");
+#endif
 
 static const char *TAG = "MQTT_LAB";
 static esp_mqtt_client_handle_t s_client = NULL;
@@ -31,6 +44,7 @@ static char s_ids[ID_HISTORY][40];
 static unsigned s_id_index = 0;
 
 bool mqtt_lab_is_connected(void) { return s_connected; }
+bool mqtt_lab_usa_tls(void) { return LAB_MQTT_BROKER_TLS_URI[0] != '\0'; }
 
 void mqtt_lab_init_topics(void)
 {
@@ -63,7 +77,7 @@ static cJSON *make_status(bool online)
     cJSON_AddBoolToObject(o, "actuators_ready", actuadores_listos());
     cJSON_AddBoolToObject(o, "paro", actuadores_en_paro());
     cJSON_AddStringToObject(o, "modo", actuadores_modo());
-    cJSON_AddStringToObject(o, "firmware", "esp-idf-3se-brazo-5.4");
+    cJSON_AddStringToObject(o, "firmware", "esp-idf-3se-brazo-6.1");
     return o;
 }
 
@@ -86,6 +100,15 @@ void mqtt_publish_telemetry(int rssi, uint32_t uptime_sec, uint32_t free_heap)
     cJSON_AddNumberToObject(o,"uptime_sec",uptime_sec);
     cJSON_AddNumberToObject(o,"free_heap",free_heap);
     cJSON_AddStringToObject(o,"student_id",LAB_STUDENT_ID);
+    sami_config_t c;
+    actuadores_config(&c);
+    cJSON *p=cJSON_AddObjectToObject(o,"params");
+    cJSON_AddNumberToObject(p,"UMBRAL_ON",lroundf(c.umbral_on_pct));
+    cJSON_AddNumberToObject(p,"UMBRAL_OFF",lroundf(c.umbral_off_pct));
+    cJSON_AddNumberToObject(p,"CERRADO_MIN_MS",c.cerrado_min_ms);
+    cJSON_AddNumberToObject(p,"SALUDO_CODO",lroundf(c.saludo_codo));
+    cJSON_AddNumberToObject(p,"SALUDO_AMP",lroundf(c.saludo_amp));
+    cJSON_AddNumberToObject(p,"SALUDO_HZ",round(c.saludo_hz*100.0)/100.0);
     publish_json(s_topic_telemetria,o,0);
 
     o=cJSON_CreateObject();if(!o)return;
@@ -113,7 +136,9 @@ void mqtt_publish_telemetry(int rssi, uint32_t uptime_sec, uint32_t free_heap)
     cJSON_AddStringToObject(o,"t","emg_env");
     cJSON_AddNumberToObject(o,"mv",st.emg_mv);
     cJSON_AddNumberToObject(o,"pct",st.emg_pct);
-    cJSON_AddStringToObject(o,"estado",st.emg_pct>=35?"cierre":"reposo");
+    sami_config_t cfg_emg;
+    actuadores_config(&cfg_emg);
+    cJSON_AddStringToObject(o,"estado",st.emg_pct>=cfg_emg.umbral_on_pct-0.01f?"cierre":"reposo");
     cJSON_AddStringToObject(o,"calidad",actuadores_listos()?"Calibrada":"Pendiente");
     publish_json(s_topic_telemetria,o,0);
 }
@@ -212,6 +237,14 @@ static void mqtt_process_incoming_command(const char *topic, const char *payload
             bool accepted = actuadores_mover(k->valuestring, grados->valuedouble);
             publish_ack(id, action, accepted, accepted ? "Objetivo aceptado; movimiento no confirmado" : "Driver rechazo el movimiento");
         }
+    } else if (strcmp(action, "parametro") == 0) {
+        cJSON *v = cJSON_GetObjectItemCaseSensitive(root, "val");
+        cJSON *k = cJSON_IsObject(v) ? cJSON_GetObjectItemCaseSensitive(v, "k") : NULL;
+        cJSON *n = cJSON_IsObject(v) ? cJSON_GetObjectItemCaseSensitive(v, "v") : NULL;
+        bool ok = cJSON_IsString(k) && cJSON_IsNumber(n) &&
+                  actuadores_parametro(k->valuestring, n->valuedouble);
+        publish_ack(id, action, ok, ok ? "Ajuste aplicado; se guarda en NVS"
+                                       : "Parametro no ajustable o fuera de rango");
     } else {
         /* Mantiene la interfaz protegida: ningun comando no implementado activa motores. */
         publish_ack(id, action, false, "Orden no implementada: no se ejecuta");
@@ -255,6 +288,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
     switch (id) {
         case MQTT_EVENT_CONNECTED:
             s_connected = true;
+            registro_evento(EV_MQTT_OK, mqtt_lab_usa_tls());
             ESP_LOGI(TAG, "MQTT conectado; suscripcion y birth message");
             esp_mqtt_client_subscribe(s_client, s_topic_cmd, 1);
             publish_json(s_topic_estado, make_status(true), 1);
@@ -269,6 +303,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
             handle_payload(e);
             break;
         case MQTT_EVENT_DISCONNECTED:
+            if (s_connected) registro_evento(EV_MQTT_CAIDO, 0);
             s_connected = false;
             actuadores_parar();  /* fail-safe: no seguir moviendo si se pierde el broker */
             ESP_LOGW(TAG, "MQTT desconectado");
@@ -284,16 +319,39 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
     }
 }
 
-/* MQTT con autenticacion de usuario y contrasena en red LAN.
-   Importante: mqtt:// NO cifra el transporte ni las credenciales. */
-esp_err_t mqtt_app_start_plaintext(void)
+/*
+ * MQTT con usuario y contrasena.
+ *  - LAB_MQTT_BROKER_TLS_URI definido (mqtts://...): TLS con verificacion del
+ *    certificado. Con main/certs/ca.crt se valida contra esa CA propia; sin el
+ *    archivo se usa el paquete de CA publicas de ESP-IDF (broker en la nube).
+ *    No hay vuelta automatica a texto plano.
+ *  - Sin TLS_URI: igual que antes (mqtt://, solo para la red local).
+ */
+esp_err_t mqtt_app_start(void)
 {
     if (!LAB_MQTT_USER[0] || !LAB_MQTT_PASSWORD[0]) {
         ESP_LOGE(TAG, "Configura las credenciales MQTT en lab_credentials.h");
         return ESP_ERR_INVALID_ARG;
     }
     esp_mqtt_client_config_t cfg = {0};
-    cfg.broker.address.uri = LAB_MQTT_BROKER_PLAIN_URI;
+    if (mqtt_lab_usa_tls()) {
+        if (strncmp(LAB_MQTT_BROKER_TLS_URI, "mqtts://", 8) != 0) {
+            ESP_LOGE(TAG, "LAB_MQTT_BROKER_TLS_URI debe empezar por mqtts://");
+            return ESP_ERR_INVALID_ARG;
+        }
+        cfg.broker.address.uri = LAB_MQTT_BROKER_TLS_URI;
+#ifdef SAMI_TIENE_CA
+        cfg.broker.verification.certificate = ca_crt_inicio;
+        cfg.broker.verification.common_name = LAB_MQTT_TLS_COMMON_NAME;
+        ESP_LOGI(TAG, "MQTT/TLS: verificando con la CA propia (nombre %s)", LAB_MQTT_TLS_COMMON_NAME);
+#else
+        cfg.broker.verification.crt_bundle_attach = esp_crt_bundle_attach;
+        ESP_LOGI(TAG, "MQTT/TLS: verificando con el paquete de CA publicas");
+#endif
+    } else {
+        cfg.broker.address.uri = LAB_MQTT_BROKER_PLAIN_URI;
+        ESP_LOGW(TAG, "MQTT sin cifrado (solo red local)");
+    }
     cfg.credentials.username = LAB_MQTT_USER;
     cfg.credentials.authentication.password = LAB_MQTT_PASSWORD;
     cfg.session.last_will.topic = s_topic_estado;

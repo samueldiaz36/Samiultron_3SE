@@ -1,0 +1,10 @@
+sdkconfig
+sdkconfig.old
+build/
+managed_components/
+.vscode/
+main/lab_credentials.h
+*.key
+certs_pc/
+broker_setup/passwords.txt
+broker_setup/certs/

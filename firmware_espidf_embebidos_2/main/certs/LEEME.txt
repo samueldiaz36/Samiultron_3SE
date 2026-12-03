@@ -1,0 +1,2 @@
+Aqui va ca.crt (certificado PUBLICO de tu CA) si usas MQTT/TLS con tu propio Mosquitto.
+Se genera con tools/generar_certificados.py. Despues ejecuta: idf.py reconfigure build

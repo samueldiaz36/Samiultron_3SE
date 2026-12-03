@@ -75,6 +75,7 @@ function applyMessage(m){
       if(m.modo)S.modo=m.modo;
       if('paro' in m)S.paro=!!m.paro;
       if(m.cal)Object.assign(S.cal,m.cal);
+      if(m.params)syncDesdeEsp32(m.params);
       break;
     case 'imu':
       if(m.ref)Object.assign(S.imu.ref,m.ref);
@@ -94,6 +95,15 @@ function applyMessage(m){
       break;
     case 'evento':logEv(m.msg,m.nivel==='error'?'e':m.nivel==='aviso'?'w':'');break;
   }
+}
+/* Refleja los ajustes que la ESP32 tiene guardados (NVS). */
+let ultimoAjuste=0;
+function syncDesdeEsp32(p){
+  if(Date.now()-ultimoAjuste<3000)return;
+  let cambio=false;
+  for(const k of ['UMBRAL_ON','UMBRAL_OFF','CERRADO_MIN_MS','SALUDO_CODO','SALUDO_AMP','SALUDO_HZ'])
+    if(typeof p[k]==='number'&&Number.isFinite(p[k])&&S.params[k]!==p[k]){S.params[k]=p[k];cambio=true}
+  if(cambio){setThr();if($('#params').children.length)syncParams()}
 }
 async function send(cmd){
   if(S.sim){logEv('Simulación · '+cmd.cmd,'t');return {simulated:true};}
@@ -481,7 +491,7 @@ $('#emgAuto').onchange=e=>emgAuto=e.target.checked;
 function setThr(){$('#thrOn').value=S.params.UMBRAL_ON;$('#thrOff').value=S.params.UMBRAL_OFF;$('#thrOnV').textContent=S.params.UMBRAL_ON+' %';$('#thrOffV').textContent=S.params.UMBRAL_OFF+' %'}
 function onThr(k,el){let v=+el.value;if(k==='UMBRAL_ON')v=Math.max(v,S.params.UMBRAL_OFF+5);else v=Math.min(v,S.params.UMBRAL_ON-5);setParam(k,v)}
 $('#thrOn').oninput=e=>onThr('UMBRAL_ON',e.target);$('#thrOff').oninput=e=>onThr('UMBRAL_OFF',e.target);
-function setParam(k,v){S.params[k]=v;send({cmd:'parametro',val:{k,v}});setThr();if($('#params').children.length)syncParams()}
+function setParam(k,v){ultimoAjuste=Date.now();S.params[k]=v;send({cmd:'parametro',val:{k,v}});setThr();if($('#params').children.length)syncParams()}
 
 $('#patrones').innerHTML=Object.entries(PATRONES).map(([k,p])=>`<button data-p="${k}">${p.n}</button>`).join('');
 $('#patrones').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;S.patron=b.dataset.p;send({cmd:'patron',val:S.patron})});
@@ -1311,7 +1321,7 @@ function buildParams(){
 function syncParams(){for(const k in S.params){const el=$(`#params [data-k="${k}"]`);if(el){el.value=S.params[k];$('#pv-'+k).textContent=S.params[k]}}}
 $('#params').addEventListener('input',e=>{const k=e.target.dataset.k;if(!k)return;let v=+e.target.value;
   if(k==='SENTIDO'||k==='CODO_SENTIDO')v=v>=0?1:-1;
-  S.params[k]=v;$('#pv-'+k).textContent=v;send({cmd:'parametro',val:{k,v}});setThr()});
+  ultimoAjuste=Date.now();S.params[k]=v;$('#pv-'+k).textContent=v;send({cmd:'parametro',val:{k,v}});setThr()});
 $('#simOn').onchange=e=>{S.sim=e.target.checked;if(S.sim)logEv('Simulación activada: no se publicarán comandos MQTT','w')};
 $('#wsGo').onclick=mqttConnect;
 $('#mqttPing').onclick=async()=>{
@@ -1325,7 +1335,7 @@ $('#failBrazo').onchange=e=>{S.fail.brazo=e.target.checked;logEv(e.target.checke
 $('#failEmg').onchange=e=>{S.fail.emg=e.target.checked;logEv(e.target.checked?'Electrodo EMG desconectado':'Electrodo EMG restablecido',e.target.checked?'e':'')};
 $('#montaje').onclick=()=>{S.mount={eje:$('#ejeLargo').value,invCodo:$('#invCodo').checked,invMun:$('#invMun').checked};send({cmd:'montaje',val:S.mount});logEv('Montaje aplicado (eje '+S.mount.eje+')')};
 $('#factory').onclick=async()=>{const v=await modal('Restablecer valores de fábrica','Se perderán todos los parámetros y calibraciones de este usuario.',[['Cancelar',0],['Restablecer',1,'pri']]);
-  if(v){Object.assign(S.params,DEF);S.cal={sensores:false,imu:false,codo:false,emg:false,servos:false};S.mv={base:400,max:1500};syncParams();setThr();logEv('Valores de fábrica restablecidos','w')}};
+  if(v){Object.assign(S.params,DEF);S.cal={sensores:false,imu:false,codo:false,emg:false,servos:false};S.mv={base:400,max:1500};syncParams();setThr();ultimoAjuste=Date.now();if(!S.sim&&S.wsOk)for(const k of ['UMBRAL_ON','UMBRAL_OFF','UMBRAL_ON','CERRADO_MIN_MS','SALUDO_CODO','SALUDO_AMP','SALUDO_HZ'])send({cmd:'parametro',val:{k,v:DEF[k]}});logEv('Valores de fábrica restablecidos','w')}};
 
 /* ---------- Bucle principal ---------- */
 let last=performance.now(),acc=0,lastUi=0;

@@ -1,5 +1,5 @@
 /*
- * Brazo robotico humanoide (ESP-IDF 5.4+, ESP32 clasico)
+ * Brazo robotico humanoide (ESP-IDF 6.1.1; ESP32 clasico o ESP32-S3, ver placa.h)
  * Combina:
  *   - Giro de la MUNECA: 2 x MPU6050 (hombro = referencia, brazo = se mueve)
  *                        -> motor paso a paso 28BYJ-48 + ULN2003
@@ -28,8 +28,8 @@
  * MODO_SOLO_SENSORES = 0 -> sensores + motor
  * USAR_MANO_EMG      = 1 -> activa la mano con el EMG | 0 -> desactivada (sin calibracion de EMG)
  *
- * main/CMakeLists.txt debe tener:
- *   idf_component_register(SRCS "main.c" INCLUDE_DIRS "." REQUIRES driver esp_timer esp_adc)
+ * Los pines de arriba corresponden al ESP32 clasico (prototipo montado).
+ * Las tareas de sensado y control quedan fijadas al Core 1 (APP_CPU).
  */
 
 #include <stdio.h>
@@ -50,15 +50,16 @@
 #include "esp_err.h"
 #include "esp_log.h"
 #include <string.h>
+#include "esp_task_wdt.h"
 #include "actuadores.h"
+#include "placa.h"
+#include "registro.h"
 
 /* =====================  MODOS  ===================== */
 #define MODO_SOLO_SENSORES   0
 #define USAR_MANO_EMG        1
 
 /* =====================  I2C / MPU6050  ===================== */
-#define PIN_SDA              GPIO_NUM_21
-#define PIN_SCL              GPIO_NUM_22
 #define I2C_FREQ_HZ          100000      // 100 kHz: más robusto con cables largos
 #define DIR_REF              0x68
 #define DIR_MANO             0x69
@@ -75,11 +76,7 @@
 #define SENTIDO              1           // pon -1 si la base gira al revés
 
 /* =====================  Motor paso a paso (28BYJ-48 + ULN2003)  ===================== */
-// Los 4 cables quedan seguidos en la placa: 25, 26, 27, 14
-#define IN1                  GPIO_NUM_25
-#define IN2                  GPIO_NUM_26
-#define IN3                  GPIO_NUM_27
-#define IN4                  GPIO_NUM_14
+// Pines IN1..IN4 definidos en placa.h (ESP32 clasico: 25, 26, 27, 14)
 
 #define PASOS_VUELTA         2048        // pasos por vuelta del eje del motor
 #define RELACION_ENGRANAJE   1.0f        // vueltas del motor por vuelta de la base
@@ -93,7 +90,6 @@
 
 #if USAR_MANO_EMG
 /* ============================  ADC / EMG  ============================ */
-#define ADC_CANAL          ADC_CHANNEL_6     // GPIO34 en ESP32 clasico
 #define ADC_ATENUACION     ADC_ATTEN_DB_12
 #define LECTURAS_ADC       8                 // promedio del ADC en cada muestra
 
@@ -135,14 +131,13 @@ typedef struct {
 } servo_t;
 
 static const servo_t servos[NUM_SERVOS] = {
-    { "DEDOS",  GPIO_NUM_18, SG90_US_MIN,   SG90_US_MAX,   false, 0.0f, 100.0f },  // SG90
-    { "INDICE", GPIO_NUM_19, MG996R_US_MIN, MG996R_US_MAX, false, 0.0f,  70.0f },  // MG996R
-    { "PULGAR", GPIO_NUM_23, SG90_US_MIN,   SG90_US_MAX,   false, 0.0f, 120.0f },  // SG90
+    { "DEDOS",  PIN_SERVO_DEDOS, SG90_US_MIN,   SG90_US_MAX,   false, 0.0f, 100.0f },  // SG90
+    { "INDICE", PIN_SERVO_INDICE, MG996R_US_MIN, MG996R_US_MAX, false, 0.0f,  70.0f },  // MG996R
+    { "PULGAR", PIN_SERVO_PULGAR, SG90_US_MIN,   SG90_US_MAX,   false, 0.0f, 120.0f },  // SG90
 };
 
 /* ============================  CODO (servo MG996R controlado por los MPU6050)  ============================ */
 // La elevacion del brazo (pitch del MPU del brazo menos el de referencia) mueve el servo del codo.
-#define CODO_PIN            GPIO_NUM_13      // senal del servo del codo (MG996R)
 #define CODO_CANAL_LEDC     3                // canal LEDC (0,1,2 son los de la mano)
 #define CODO_ELEV_INICIO    5.0f             // el servo empieza a girar cuando el brazo sube mas de 5 grados
 #define CODO_ELEV_FIN       90.0f            // con el brazo elevado 90 grados el servo llega al maximo
@@ -168,6 +163,11 @@ static const servo_t servos[NUM_SERVOS] = {
 
 #endif  // USAR_MANO_EMG
 
+/* ============================  Saludo (valores por defecto)  ============================ */
+#define SALUDO_CODO_DEF      90.0f
+#define SALUDO_AMP_DEF       30.0f
+#define SALUDO_HZ_DEF        1.0f
+
 /* =========== Coordinador MQTT / sensores / mando manual ===========
  * PARO por defecto: las tareas de lectura arrancan, pero los objetivos
  * de movimiento no se actualizan hasta recibir un reanudar valido.
@@ -185,6 +185,15 @@ static float s_ref_roll=0, s_ref_pitch=0, s_brazo_roll=0, s_brazo_pitch=0;
 static float s_rel_roll=0, s_rel_pitch=0, s_emg_pct=0;
 static int s_emg_mv=0;
 static uint64_t s_saludo_inicio_us=0;
+/* Parametros ajustables desde la interfaz y persistidos en NVS. Los valores
+ * por defecto son EXACTAMENTE las constantes usadas en el prototipo. */
+static volatile float s_umbral_on = UMBRAL_ON;
+static volatile float s_umbral_off = UMBRAL_OFF;
+static volatile uint32_t s_cerrado_min_ms = CERRADO_MIN_MS;
+static volatile float s_saludo_codo = SALUDO_CODO_DEF;
+static volatile float s_saludo_amp = SALUDO_AMP_DEF;
+static volatile float s_saludo_hz = SALUDO_HZ_DEF;
+static TaskHandle_t s_tarea_sensores = NULL, s_tarea_emg = NULL;
 static const char *mode_name(control_mode_t m) {
     switch(m) {case MODE_MANUAL:return "manual";case MODE_SALUDO:return "saludo";
                case MODE_ESPEJO:return "espejo";default:return "mioelectrico";}
@@ -519,6 +528,16 @@ static void emg_mano_iniciar_hw(void)
     };
     ESP_ERROR_CHECK(adc_oneshot_config_channel(adc_handle, ADC_CANAL, &canal_cfg));
 
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+    // ESP32-S3: el esquema disponible es curve fitting.
+    adc_cali_curve_fitting_config_t cal_cfg = {
+        .unit_id = ADC_UNIT_1,
+        .chan = ADC_CANAL,
+        .atten = ADC_ATENUACION,
+        .bitwidth = ADC_BITWIDTH_12,
+    };
+    ESP_ERROR_CHECK(adc_cali_create_scheme_curve_fitting(&cal_cfg, &cali_handle));
+#else
     // En ESP32, line fitting incluye una LUT para la region no lineal a 12 dB.
     adc_cali_line_fitting_config_t cal_cfg = {
         .unit_id = ADC_UNIT_1,
@@ -527,6 +546,7 @@ static void emg_mano_iniciar_hw(void)
         .default_vref = 1100, // Respaldo si no hay datos eFuse de calibracion.
     };
     ESP_ERROR_CHECK(adc_cali_create_scheme_line_fitting(&cal_cfg, &cali_handle));
+#endif
 
     // PWM de los servos: 50 Hz, 14 bits, un canal LEDC por servo.
     // Cada uno arranca directamente en su posicion abierta.
@@ -611,8 +631,8 @@ static bool calibrar_emg(void)
     calibracion_valida = (maximo_mv - basal_mv >= RANGO_MINIMO_MV);
     ESP_LOGI(TAG, "Reposo=%d mV | Max=%d mV | Cierra>=%d mV | Abre<%d mV",
              basal_mv, maximo_mv,
-             basal_mv + (int)(UMBRAL_ON * (maximo_mv - basal_mv)),
-             basal_mv + (int)(UMBRAL_OFF * (maximo_mv - basal_mv)));
+             basal_mv + (int)(s_umbral_on * (maximo_mv - basal_mv)),
+             basal_mv + (int)(s_umbral_off * (maximo_mv - basal_mv)));
     if (!calibracion_valida) {
         ESP_LOGW(TAG, "Rango insuficiente. Se repetira la calibracion automaticamente.");
     } else {
@@ -650,7 +670,9 @@ static void tarea_emg(void *arg)
     TickType_t ultimo_tick = xTaskGetTickCount();
     control_mode_t anterior = MODE_MIO;
     float ultimo_manual[3] = {-999, -999, -999};
+    ESP_ERROR_CHECK(esp_task_wdt_add(NULL));   // vigilancia: el lazo debe seguir vivo
     for (;;) {
+        esp_task_wdt_reset();
         int mv = leer_emg_mv();
         emg_filtrada_mv += FILTRO_ALPHA * ((float)mv - emg_filtrada_mv);
         float nivel = nivel_normalizado(emg_filtrada_mv);
@@ -678,18 +700,18 @@ static void tarea_emg(void *arg)
                 switch (estado) {
                     case ESPERAR_REPOSO:
                         mano_abrir();
-                        if(nivel<UMBRAL_OFF) { estado=ABIERTO; contador=0; }
+                        if(nivel<s_umbral_off) { estado=ABIERTO; contador=0; }
                         break;
                     case ABIERTO:
-                        if(nivel>=UMBRAL_ON) {
+                        if(nivel>=s_umbral_on) {
                             if(++contador>=MUESTRAS_CIERRE) {
                                 mano_cerrar();estado=CERRADO;contador=0;t_cierre=xTaskGetTickCount();
                             }
                         } else contador=0;
                         break;
                     case CERRADO:
-                        if(nivel<UMBRAL_OFF) {
-                            bool tiempo=(xTaskGetTickCount()-t_cierre)>=pdMS_TO_TICKS(CERRADO_MIN_MS);
+                        if(nivel<s_umbral_off) {
+                            bool tiempo=(xTaskGetTickCount()-t_cierre)>=pdMS_TO_TICKS(s_cerrado_min_ms);
                             if(++contador>=MUESTRAS_APERTURA && tiempo) {
                                 mano_abrir();estado=ABIERTO;contador=0;
                             }
@@ -720,8 +742,12 @@ static void tarea_sensores(void *arg)
     int64_t t_prev=esp_timer_get_time();
     float angulo=0.0f, elev_f=0.0f, codo_ang=0.0f;
     unsigned tick_log=0;
+    ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
     for(;;) {
-        vTaskDelayUntil(&ultimo,pdMS_TO_TICKS(PERIODO_MS));
+        // Si el ciclo se atrasa (p. ej. un sensor desconectado), cede 1 tick
+        // para no acaparar el Core 1. En operacion normal no cambia nada.
+        if(xTaskDelayUntil(&ultimo,pdMS_TO_TICKS(PERIODO_MS))==pdFALSE) vTaskDelay(1);
+        esp_task_wdt_reset();
         int64_t t=esp_timer_get_time();
         float dt=(float)(t-t_prev)/1e6f;
         t_prev=t;
@@ -744,7 +770,7 @@ static void tarea_sensores(void *arg)
         if(modo==MODE_MANUAL) { codo_obj=manual_codo;mun_obj=manual_mun; }
         else if(modo==MODE_SALUDO) {
             float elapsed=(float)(t-(int64_t)s_saludo_inicio_us)/1e6f;
-            codo_obj=90.0f; mun_obj=30.0f*sinf(2.0f*3.14159265f*elapsed);
+            codo_obj=s_saludo_codo; mun_obj=s_saludo_amp*sinf(2.0f*3.14159265f*s_saludo_hz*elapsed);
         }
         if(s_paro || !s_hw_ready) {
 #if !MODO_SOLO_SENSORES
@@ -778,13 +804,16 @@ bool actuadores_listos(void) {return s_hw_ready && !MODO_SOLO_SENSORES;}
 bool actuadores_en_paro(void) {return s_paro;}
 const char *actuadores_modo(void) {return mode_name(s_mode);}
 void actuadores_parar(void) {
+    bool estaba_activo=!s_paro;
     s_paro=true;
 #if !MODO_SOLO_SENSORES
     g_objetivo=g_pos;
 #endif
+    if(estaba_activo) registro_evento(EV_PARO,0);
 }
 bool actuadores_reanudar(void) {
     if(!actuadores_listos())return false;
+    if(s_paro) registro_evento(EV_REANUDAR,0);
     s_paro=false;return true;
 }
 bool actuadores_cambiar_modo(const char *m) {
@@ -804,6 +833,7 @@ bool actuadores_cambiar_modo(const char *m) {
         portEXIT_CRITICAL(&s_mux);
     }
     if(siguiente==MODE_SALUDO)s_saludo_inicio_us=(uint64_t)esp_timer_get_time();
+    if(s_mode!=siguiente) registro_evento(EV_MODO,(int32_t)siguiente);
     s_mode=siguiente;return true;
 }
 bool actuadores_mover(const char *k,double grados) {
@@ -831,6 +861,56 @@ bool actuadores_patron(const char *name) {
     portEXIT_CRITICAL(&s_mux);
     return true;
 }
+/* ---------- Parametros persistentes ---------- */
+static void aplicar_config(const sami_config_t *c) {
+    s_umbral_on=c->umbral_on_pct/100.0f;
+    s_umbral_off=c->umbral_off_pct/100.0f;
+    s_cerrado_min_ms=c->cerrado_min_ms;
+    s_saludo_codo=c->saludo_codo;
+    s_saludo_amp=c->saludo_amp;
+    s_saludo_hz=c->saludo_hz;
+}
+void actuadores_config(sami_config_t *c) {
+    if(!c)return;
+    c->version=SAMI_CONFIG_VERSION;
+    c->umbral_on_pct=s_umbral_on*100.0f;
+    c->umbral_off_pct=s_umbral_off*100.0f;
+    c->cerrado_min_ms=(uint16_t)s_cerrado_min_ms;
+    c->saludo_codo=s_saludo_codo;
+    c->saludo_amp=s_saludo_amp;
+    c->saludo_hz=s_saludo_hz;
+}
+static bool en_rango(double v,double lo,double hi){return v>=lo-1e-4 && v<=hi+1e-4;}
+static bool config_valida(const sami_config_t *c) {
+    return c->version==SAMI_CONFIG_VERSION &&
+           en_rango(c->umbral_on_pct,5,60) && en_rango(c->umbral_off_pct,3,50) &&
+           c->umbral_off_pct < c->umbral_on_pct && c->cerrado_min_ms<=500 &&
+           en_rango(c->saludo_codo,0,CODO_SERVO_MAX) && en_rango(c->saludo_amp,5,90) &&
+           en_rango(c->saludo_hz,0.3,2.5);
+}
+bool actuadores_parametro(const char *k,double v) {
+    if(!k||!isfinite(v))return false;
+    sami_config_t c;
+    actuadores_config(&c);
+    if(strcmp(k,"UMBRAL_ON")==0)c.umbral_on_pct=(float)v;
+    else if(strcmp(k,"UMBRAL_OFF")==0)c.umbral_off_pct=(float)v;
+    else if(strcmp(k,"CERRADO_MIN_MS")==0){if(v<0||v>500)return false;c.cerrado_min_ms=(uint16_t)lround(v);}
+    else if(strcmp(k,"SALUDO_CODO")==0)c.saludo_codo=(float)v;
+    else if(strcmp(k,"SALUDO_AMP")==0)c.saludo_amp=(float)v;
+    else if(strcmp(k,"SALUDO_HZ")==0)c.saludo_hz=(float)v;
+    else return false;
+    if(!config_valida(&c))return false;
+    aplicar_config(&c);
+    registro_guardar_config(&c);
+    return true;
+}
+uint32_t actuadores_margen_pila_sensores(void) {
+    return s_tarea_sensores?(uint32_t)uxTaskGetStackHighWaterMark(s_tarea_sensores):0;
+}
+uint32_t actuadores_margen_pila_emg(void) {
+    return s_tarea_emg?(uint32_t)uxTaskGetStackHighWaterMark(s_tarea_emg):0;
+}
+
 void actuadores_snapshot(actuadores_snapshot_t *out) {
     if(!out)return;
     portENTER_CRITICAL(&s_mux);
@@ -854,6 +934,14 @@ void actuadores_snapshot(actuadores_snapshot_t *out) {
 
 esp_err_t actuadores_init(void)
 {
+    // Recupera de NVS los ajustes guardados antes del ultimo apagado (si son validos).
+    sami_config_t guardada;
+    if (registro_leer_config(&guardada) && config_valida(&guardada)) {
+        aplicar_config(&guardada);
+        ESP_LOGI("BRAZO", "Ajustes recuperados de NVS: cierre %.0f%%, apertura %.0f%%",
+                 (double)guardada.umbral_on_pct, (double)guardada.umbral_off_pct);
+    }
+
     // 0) Hardware de la mano (ADC del EMG + PWM de los servos). Los servos arrancan abiertos.
 #if USAR_MANO_EMG
     emg_mano_iniciar_hw();
@@ -894,6 +982,9 @@ esp_err_t actuadores_init(void)
     g_rel0 = wrap180(imu_mano.roll - imu_ref.roll);
     g_elev0 = imu_mano.pitch - imu_ref.pitch;
     printf("Giroscopios listos. Offset neutro = %.1f\n", g_rel0);
+#if USAR_MANO_EMG
+    registro_guardar_calibracion(basal_mv, maximo_mv, g_rel0, g_elev0);
+#endif
 
     // 6) Motor paso a paso (arranca con objetivo 0)
 #if !MODO_SOLO_SENSORES
@@ -908,9 +999,9 @@ esp_err_t actuadores_init(void)
 
     // 7) El hardware ya esta calibrado. PARO sigue ACTIVO hasta reanudar.
     s_hw_ready=true;
-    BaseType_t ok=xTaskCreate(tarea_sensores,"sensores",6144,NULL,5,NULL);
+    BaseType_t ok=xTaskCreatePinnedToCore(tarea_sensores,"sensores",6144,NULL,5,&s_tarea_sensores,NUCLEO_CONTROL);
 #if USAR_MANO_EMG
-    BaseType_t ok_emg=xTaskCreate(tarea_emg,"emg_mano",4096,NULL,4,NULL);
+    BaseType_t ok_emg=xTaskCreatePinnedToCore(tarea_emg,"emg_mano",4096,NULL,4,&s_tarea_emg,NUCLEO_CONTROL);
     if(ok!=pdPASS || ok_emg!=pdPASS){s_hw_ready=false;return ESP_ERR_NO_MEM;}
 #else
     if(ok!=pdPASS){s_hw_ready=false;return ESP_ERR_NO_MEM;}

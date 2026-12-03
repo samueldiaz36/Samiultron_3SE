@@ -1,0 +1,1 @@
+Estas guias son de la version anterior. Para este firmware manda ../LEEME.md.

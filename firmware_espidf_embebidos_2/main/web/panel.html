@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Samiultrón 3SE · Panel ESP32</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.4 system-ui,sans-serif;background:#0d1117;color:#e6edf3;padding:14px;max-width:900px;margin:auto}
+h1{font-size:20px;margin:4px 0 12px}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:#8b949e;margin:0 0 8px}
+.g{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+.c{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:12px;overflow-x:auto}
+.f{display:flex;justify-content:space-between;gap:8px;padding:2px 0}
+.f b{font-variant-numeric:tabular-nums;text-align:right}
+button{width:100%;padding:16px;margin:0 0 12px;font-size:20px;font-weight:700;border:0;border-radius:10px;background:#da3633;color:#fff;cursor:pointer}
+.bar{height:12px;background:#30363d;border-radius:6px;overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;width:0;background:#2ea043}
+#av{color:#f0883e;min-height:1.4em}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{text-align:left;padding:3px 6px 3px 0;border-bottom:1px solid #30363d}
+</style>
+</head>
+<body>
+<h1>Samiultrón 3SE · Panel en la ESP32</h1>
+<button id="paro" type="button">PARO</button>
+<p id="av" role="status"></p>
+<div class="g">
+ <section class="c"><h2>Estado</h2><div id="estado"></div></section>
+ <section class="c"><h2>Articulaciones y sensores</h2><div id="art"></div><div class="bar"><i id="emg"></i></div></section>
+ <section class="c"><h2>Red</h2><div id="red"></div></section>
+ <section class="c"><h2>Sistema</h2><div id="sis"></div></section>
+</div>
+<section class="c" style="margin-top:12px"><h2>Registro guardado en memoria flash</h2><p id="res"></p>
+<table><thead><tr><th>Arranque</th><th>t (s)</th><th>Evento</th><th>Dato</th></tr></thead><tbody id="ev"></tbody></table></section>
+<script>
+const $=i=>document.getElementById(i);
+function filas(id,lista){
+  $(id).replaceChildren(...lista.map(([k,v])=>{const d=document.createElement('div');d.className='f';
+    const s=document.createElement('span'),b=document.createElement('b');s.textContent=k;b.textContent=v;d.append(s,b);return d}));
+}
+async function pedir(u,o){const r=await fetch(u,Object.assign({signal:AbortSignal.timeout(3000)},o));if(!r.ok)throw new Error(r.status);return r.json()}
+async function estado(){
+  try{
+    const d=await pedir('/api/estado');
+    filas('estado',[['Modo',d.modo],['PARO',d.paro?'ACTIVO':'liberado'],['Calibrado y listo',d.listo?'sí':'no']]);
+    filas('art',[['Codo',d.codo+'°'],['Muñeca',d.muneca+'°'],['Dedos / índice / pulgar',d.dedos+' / '+d.indice+' / '+d.pulgar],
+      ['IMU relativo giro / elevación',d.rel_roll+'° / '+d.rel_pitch+'°'],['EMG',d.emg_mv+' mV · '+d.emg_pct+' %'],['Umbrales cierre / apertura',d.umbral_on+' % / '+d.umbral_off+' %']]);
+    $('emg').style.width=Math.min(100,Math.max(0,d.emg_pct))+'%';
+    filas('red',[['IP',d.ip],['Señal Wi-Fi',d.rssi+' dBm'],['MQTT',d.mqtt?'conectado':'sin broker'],['Cifrado MQTT',d.tls?'TLS':'sin TLS']]);
+    const p=d.pila_libre;
+    filas('sis',[['Tiempo encendida',d.activo_s+' s'],['Memoria libre / mínima',d.heap+' / '+d.heap_min+' B'],
+      ['Pila libre sensores / EMG',p.sensores+' / '+p.emg+' B'],['Pila libre botón / registro / web',p.boton+' / '+p.registro+' / '+p.httpd+' B'],
+      ['Latencia botón PARO',d.latencia_boton_us<0?'sin usar':d.latencia_boton_us+' µs']]);
+    $('av').textContent='';
+  }catch(e){$('av').textContent='Sin respuesta de la ESP32; reintentando…'}
+  setTimeout(estado,1000);
+}
+async function registro(){
+  try{
+    const d=await pedir('/api/registro');
+    $('res').textContent='Arranque número '+d.arranques+' · causa del último reinicio: '+d.causa_reinicio;
+    $('ev').replaceChildren(...d.eventos.map(e=>{const tr=document.createElement('tr');
+      for(const v of [e.arranque,(e.ms/1000).toFixed(1),e.evento,e.dato]){const td=document.createElement('td');td.textContent=v;tr.append(td)}return tr}));
+  }catch(e){}
+  setTimeout(registro,5000);
+}
+$('paro').onclick=async()=>{try{await pedir('/api/paro',{method:'POST'});$('av').textContent='PARO enviado'}catch(e){$('av').textContent='NO se pudo enviar el PARO: usa el corte físico'}};
+estado();registro();
+</script>
+</body>
+</html>

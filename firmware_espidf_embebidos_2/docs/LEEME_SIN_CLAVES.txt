@@ -1,0 +1,2 @@
+Esta carpeta no incluye .env, passwords.txt ni lab_credentials.h (contienen claves).
+Para correrlo: copia interfaz_python/.env.example a .env y firmware_espidf/main/lab_credentials.h.example a lab_credentials.h, y completa tus datos.

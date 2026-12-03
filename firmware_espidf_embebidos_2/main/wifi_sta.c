@@ -9,14 +9,26 @@
 #include "esp_netif.h"
 #include "esp_log.h"
 #include "esp_mac.h"
-#include "nvs_flash.h"
+#include "esp_timer.h"
+#include "registro.h"
 
 static const char *TAG = "WIFI_STA";
+/*
+ * Maquina de estados Wi-Fi asincrona, dirigida por eventos de esp_event/esp_netif:
+ *   CONECTANDO -> (IP obtenida) -> CONECTADO
+ *   CONECTADO/CONECTANDO -> (desconexion) -> PARO + ESPERA -> CONECTANDO
+ * La espera crece 0,5 - 1 - 2 - 4 - 8 - 10 s y nunca se abandona.
+ */
 static EventGroupHandle_t s_wifi_group;
 #define WIFI_CONNECTED_BIT BIT0
-#define WIFI_FAIL_BIT BIT1
-#define WIFI_MAX_RETRY 5
-static int s_retries;
+#define ESPERA_MIN_MS 500
+#define ESPERA_MAX_MS 10000
+static esp_timer_handle_t s_reintento;
+static uint32_t s_espera_ms = ESPERA_MIN_MS;
+static volatile uint32_t s_reconexiones;
+static esp_ip4_addr_t s_ip;
+
+static void reintentar_cb(void *arg) { esp_wifi_connect(); }
 
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -25,17 +37,23 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         /* Fallo del enlace Wi-Fi: detener objetivos de motores inmediatamente. */
         actuadores_parar();
-        if (s_retries < WIFI_MAX_RETRY) {
-            s_retries++;
-            ESP_LOGW(TAG, "Reintentando Wi-Fi %d/%d", s_retries, WIFI_MAX_RETRY);
-            esp_wifi_connect();
-        } else {
-            xEventGroupSetBits(s_wifi_group, WIFI_FAIL_BIT);
+        if (xEventGroupGetBits(s_wifi_group) & WIFI_CONNECTED_BIT) {
+            wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
+            registro_evento(EV_WIFI_CAIDO, d ? d->reason : 0);
         }
+        xEventGroupClearBits(s_wifi_group, WIFI_CONNECTED_BIT);
+        ESP_LOGW(TAG, "Wi-Fi caido; nuevo intento en %lu ms", (unsigned long)s_espera_ms);
+        esp_timer_stop(s_reintento);
+        ESP_ERROR_CHECK(esp_timer_start_once(s_reintento, (uint64_t)s_espera_ms * 1000));
+        s_espera_ms = s_espera_ms * 2 > ESPERA_MAX_MS ? ESPERA_MAX_MS : s_espera_ms * 2;
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        s_retries = 0;
+        s_espera_ms = ESPERA_MIN_MS;
         ip_event_got_ip_t *evt = (ip_event_got_ip_t *)data;
-        ESP_LOGI(TAG, "IP obtenida: " IPSTR, IP2STR(&evt->ip_info.ip));
+        s_ip = evt->ip_info.ip;
+        s_reconexiones++;
+        ESP_LOGI(TAG, "IP obtenida: " IPSTR "  ->  panel web: http://" IPSTR "/",
+                 IP2STR(&evt->ip_info.ip), IP2STR(&evt->ip_info.ip));
+        registro_evento(EV_WIFI_OK, (int32_t)s_reconexiones);
         xEventGroupSetBits(s_wifi_group, WIFI_CONNECTED_BIT);
     }
 }
@@ -45,12 +63,7 @@ esp_err_t wifi_init_sta(const char *ssid, const char *password)
     if (!ssid || !password || strlen(ssid) >= 32 || strlen(password) >= 64) {
         return ESP_ERR_INVALID_ARG;
     }
-    esp_err_t ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ret = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(ret);
+    /* NVS ya fue inicializada por registro_init(). */
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();
@@ -58,6 +71,8 @@ esp_err_t wifi_init_sta(const char *ssid, const char *password)
     ESP_ERROR_CHECK(esp_wifi_init(&config));
     s_wifi_group = xEventGroupCreate();
     if (!s_wifi_group) return ESP_ERR_NO_MEM;
+    const esp_timer_create_args_t t = { .callback = reintentar_cb, .name = "wifi_retry" };
+    ESP_ERROR_CHECK(esp_timer_create(&t, &s_reintento));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL));
     wifi_config_t wifi_cfg = {0};
@@ -67,13 +82,20 @@ esp_err_t wifi_init_sta(const char *ssid, const char *password)
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
-    EventBits_t bits = xEventGroupWaitBits(s_wifi_group, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
-                                           pdFALSE, pdFALSE, pdMS_TO_TICKS(30000));
-    if (!(bits & WIFI_CONNECTED_BIT)) {
-        ESP_LOGE(TAG, "No fue posible obtener una IP. Revisa SSID 2.4 GHz, clave y cobertura");
-        return ESP_FAIL;
-    }
+    /* No bloquea: la conexion avanza sola mediante eventos. */
     return ESP_OK;
+}
+
+bool wifi_esta_conectado(void)
+{
+    return s_wifi_group && (xEventGroupGetBits(s_wifi_group) & WIFI_CONNECTED_BIT);
+}
+
+void wifi_get_ip_str(char *out, size_t size)
+{
+    if (!out || size == 0) return;
+    if (!wifi_esta_conectado()) { snprintf(out, size, "-"); return; }
+    snprintf(out, size, IPSTR, IP2STR(&s_ip));
 }
 
 void wifi_get_mac_str(char *out, size_t size)

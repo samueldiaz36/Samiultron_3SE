@@ -21,7 +21,10 @@ class TestAuthenticatedMQTT(unittest.TestCase):
         self.assertIn('cfg.credentials.username = LAB_MQTT_USER;',s)
         self.assertIn('cfg.credentials.authentication.password = LAB_MQTT_PASSWORD;',s)
         self.assertIn('LAB_MQTT_BROKER_PLAIN_URI',s)
-        self.assertNotIn('mqtt_app_start_tls',s)
+        # TLS opcional: siempre verificando el certificado.
+        self.assertIn('cfg.broker.verification.certificate',s)
+        self.assertIn('crt_bundle_attach = esp_crt_bundle_attach',s)
+        self.assertNotIn('skip_cert_common_name_check',s)
     def test_no_secrets_in_release(self):
         self.assertFalse((FW/'broker_setup/passwords.txt').exists())
         self.assertFalse((ROOT/'interfaz_python/.env').exists())
